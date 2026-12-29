@@ -4,6 +4,6 @@
   "private": true,
   "type": "module",
   "description": "Human-approved AI claim recovery workspace",
-  "scripts": { "dev": "vercel dev", "deploy": "vercel --prod" },
+  "scripts": { "dev": "vercel dev", "deploy": "vercel --prod", "test": "node --test" },
   "engines": { "node": ">=20" }
 }

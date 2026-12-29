@@ -89,18 +89,28 @@ async function streamChat(res, { claim, auth, headers, saved, supportUrl, object
     sseEvent(res, "error", { error: error.name === "TimeoutError" ? "The CDP worker did not respond within 55 seconds. Try again." : `Could not reach the CDP worker: ${error.message}` }); return res.end();
   }
   if (!upstream.ok || !upstream.body) { const body = await upstream.text(); sseEvent(res, "error", { error: `The CDP worker could not start: ${body.slice(0, 500)}` }); return res.end(); }
-  let pending = "", started = false; const decoder = new TextDecoder();
+  let pending = "", started = false; const decoder = new TextDecoder(); const saves = [];
   const handle = event => {
-    if (event.type === "STARTED" && !started) { started = true; audit({ claimUuid: claim.id, userId: auth.user.id, token: auth.token, eventType: "chat_run_started", eventLabel: "You started the controlled ReturnMaze CDP demonstration.", detail: { run_id: runId, support_url: supportUrl, automated_submission: false, controlled_demo: true } }).catch(console.error); }
+    if (event.type === "STARTED" && !started) { started = true; saves.push(audit({ claimUuid: claim.id, userId: auth.user.id, token: auth.token, eventType: "chat_run_started", eventLabel: "You started the controlled ReturnMaze CDP demonstration.", detail: { run_id: runId, support_url: supportUrl, automated_submission: false, controlled_demo: true } }).catch(console.error)); }
     if (event.type === "COMPLETE") {
       const result = parseResult(event.result); const complete = event.status === "COMPLETED";
       const newMemory = { ...memory, conversation: { status: clean(result.status, 80) || (complete ? "needs_user" : "blocked"), summary: clean(result.summary, 1600), transcript: Array.isArray(result.transcript) ? result.transcript.map(item => clean(item, 700)).filter(Boolean).slice(-16) : [], dark_patterns: Array.isArray(result.dark_patterns) ? result.dark_patterns.map(item => clean(item, 280)).filter(Boolean).slice(0, 10) : [], next_user_action: clean(result.next_user_action, 800), last_message: clean(result.last_message, 1000), completed_at: new Date().toISOString(), controlled_demo: true } };
-      saveCase({ claim, auth, headers, supportUrl, objective, memory: newMemory, status: complete ? newMemory.conversation.status : "blocked", runId }).catch(console.error);
+      saves.push(saveCase({ claim, auth, headers, supportUrl, objective, memory: newMemory, status: complete ? newMemory.conversation.status : "blocked", runId }).catch(console.error));
       const eventType = event.status === "CANCELLED" ? "chat_run_cancelled" : complete && newMemory.conversation.status === "concluded" ? "chat_conclusion" : complete ? "chat_run_completed" : "chat_run_failed";
-      audit({ claimUuid: claim.id, userId: auth.user.id, token: auth.token, eventType, eventLabel: event.status === "CANCELLED" ? "You stopped the controlled CDP demonstration." : complete ? "Controlled ReturnMaze demo saved a conclusion for review." : "Controlled ReturnMaze demo did not finish.", detail: { run_id: runId, support_url: supportUrl, status: event.status, controlled_demo: true, conclusion: newMemory.conversation } }).catch(console.error);
+      saves.push(audit({ claimUuid: claim.id, userId: auth.user.id, token: auth.token, eventType, eventLabel: event.status === "CANCELLED" ? "You stopped the controlled CDP demonstration." : complete ? "Controlled ReturnMaze demo saved a conclusion for review." : "Controlled ReturnMaze demo did not finish.", detail: { run_id: runId, support_url: supportUrl, status: event.status, controlled_demo: true, conclusion: newMemory.conversation } }).catch(console.error));
     }
   };
-  try { for await (const chunk of upstream.body) { const text = decoder.decode(chunk, { stream: true }); pending = parseEventLine(pending + text, handle); res.write(text); } parseEventLine(pending + decoder.decode(), handle); } finally { res.end(); }
+  try {
+    for await (const chunk of upstream.body) { const text = decoder.decode(chunk, { stream: true }); pending = parseEventLine(pending + text, handle); res.write(text); }
+    parseEventLine(pending + decoder.decode(), handle);
+  } catch (error) {
+    throw new Error(error.name === "TimeoutError" ? "The controlled demo took longer than 55 seconds and was stopped. Please try again." : "The live connection to the CDP worker was lost. Please try again.");
+  } finally {
+    // Vercel may stop the function as soon as the response has ended, so the
+    // result has to be saved before that.
+    await Promise.all(saves);
+  }
+  res.end();
 }
 
 export const config = { maxDuration: 60 };
@@ -121,6 +131,14 @@ export default async function handler(req, res) {
     if (!approved) return res.status(400).json({ error: "Explicit approval is required before starting the controlled demo." });
     const saved = await readCase(claim.id, headers); const supportUrl = controlledDemoUrl(rawUrl);
     await saveCase({ claim, auth, headers, supportUrl, objective, memory: claimMemory(claim, saved, objective), status: "running", runId: null });
-    return streamChat(res, { claim, auth, headers, saved, supportUrl, objective });
-  } catch (error) { return res.status(422).json({ error: error.message || "Could not run the controlled CDP demo." }); }
+    // Without await, an error in streamChat would miss the catch below and
+    // crash the function instead of reaching the user.
+    return await streamChat(res, { claim, auth, headers, saved, supportUrl, objective });
+  } catch (error) {
+    const message = error.message || "Could not run the controlled CDP demo.";
+    if (!res.headersSent) return res.status(422).json({ error: message });
+    // The live stream has already begun, so the error has to travel in it. The
+    // empty line first closes an event that was cut off halfway.
+    res.write("\n\n"); sseEvent(res, "error", { error: message }); return res.end();
+  }
 }
