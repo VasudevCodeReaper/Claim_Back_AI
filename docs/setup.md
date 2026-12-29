@@ -63,7 +63,7 @@ Don't put `worker/` on Vercel. Functions there stop after a short time, and the 
 
 1. Vercel checks who you are and that the claim is yours. It sends the worker the facts of the claim and a run number, never the receipt.
 2. The worker opens a browser at TinyFish, connects to it with Playwright, and loads `returnmaze-demo.html`.
-3. Gemini reads each answer of the bot and proposes the next sentence. The worker checks it against its rules. If Gemini doesn't answer, a fixed sentence takes its place, so the chat always gets to the end.
+3. Gemini reads each answer of the bot and proposes the next sentence. The worker checks it against the rules in `worker/chat-rules.js`: an offer may only be mentioned to turn it down. If a sentence breaks a rule, or Gemini doesn't answer, a prepared one takes its place, so the chat always gets to the end.
 4. You see the browser live. **Esc** or **Stop demo** closes the connection.
 5. The result is saved with your claim: the chat, a summary and the tricks that the bot used.
 
@@ -71,4 +71,4 @@ The worker opens only `returnmaze-demo.html` at your own address. It can't log i
 
 ## Tests
 
-`npm test` checks the functions in `api/`. It needs Node 20 or newer, but no keys and no network.
+`npm test` checks the functions in `api/` and the rules of the practice chat. It needs Node 20 or newer, but no keys and no network.

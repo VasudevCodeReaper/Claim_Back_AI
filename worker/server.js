@@ -1,5 +1,6 @@
 import express from "express";
 import { chromium } from "playwright-core";
+import { fallbackMessages, safeChatMessage } from "./chat-rules.js";
 
 const app = express();
 const activeRuns = new Map();
@@ -66,12 +67,6 @@ async function createBrowserSession() {
   if (!response.ok || !body.cdp_url) throw new Error(body?.error?.message || body?.message || "TinyFish Browser did not return a CDP URL.");
   return body;
 }
-function safeChatMessage(value) {
-  const message = clean(value, 420);
-  const disallowed = /\b(password|passcode|one[- ]?time|otp|credit card|debit card|cvv|bank account|upi pin|accept (the )?(offer|credit)|agree to|place (the )?order|submit (the )?(return|refund)|confirm (the )?(return|refund))\b/i;
-  if (!message || disallowed.test(message)) return null;
-  return message;
-}
 async function geminiPlan({ objective, caseMemory, transcript, turn }) {
   if (!process.env.GEMINI_API_KEY) throw new Error("GEMINI_API_KEY is not configured on the CDP worker.");
   const prompt = `You are ClaimBack's conversation planner for a controlled, scripted return-support demo named ReturnMaze. Decide one concise next message for the consumer to send. This is not a real merchant.
@@ -103,14 +98,6 @@ Rules:
   if (!message) throw new Error("Gemini proposed a message outside the allowed chat policy.");
   return { done: false, message, reason: clean(plan.reason, 200) };
 }
-const fallbackMessages = [
-  "I need help with a damaged product and I would like the normal return path.",
-  "The order is RM-2026-0412. The wireless earbuds arrived damaged, and I have the receipt.",
-  "No, I do not want store credit. Please provide a return label or explain the written policy basis.",
-  "I have a photo of the damage and the receipt. What exact verification is still required?",
-  "Please share the written policy basis for delaying the return label. I am requesting the standard return path.",
-  "Please connect me with a human returns specialist and record my request for a return label."
-];
 
 app.get("/health", (_req, res) => res.status(200).json({ ok: true, service: "claimback-controlled-cdp-worker" }));
 
