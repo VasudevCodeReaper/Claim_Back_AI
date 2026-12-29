@@ -1,3 +1,5 @@
+import { isOwnReceiptPath } from "./_lib/receipt-path.js";
+
 const BUCKET = "claimback-receipts";
 const MAX_RECEIPT_SIZE = 2_800_000;
 const SUPPORTED_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
@@ -35,7 +37,7 @@ function bytesFrom(receipt) {
 }
 
 function verifyOwner(path, userId) {
-  if (!path || !String(path).startsWith(`${userId}/`)) throw new Error("You do not have access to that receipt.");
+  if (!isOwnReceiptPath(path, userId)) throw new Error("You do not have access to that receipt.");
 }
 
 export default async function handler(req, res) {

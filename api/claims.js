@@ -1,3 +1,5 @@
+import { isOwnReceiptPath } from "./_lib/receipt-path.js";
+
 const tokenFrom = req => (req.headers.cookie || "").match(/(?:^|; )claimback_session=([^;]+)/)?.[1];
 const baseUrl = () => process.env.SUPABASE_URL?.replace(/\/$/, "");
 const receiptObjectPath = path => String(path || "").split("/").map(encodeURIComponent).join("/");
@@ -47,7 +49,7 @@ export default async function handler(req, res) {
   if (!configured()) return res.status(503).json({ error: "Claim storage is not configured yet." });
 
   try {
-    const { token } = await currentUser(req);
+    const { token, user } = await currentUser(req);
     const headers = { apikey: process.env.SUPABASE_ANON_KEY, Authorization: `Bearer ${token}` };
 
     if (req.method === "GET") {
@@ -65,7 +67,8 @@ export default async function handler(req, res) {
       if (!lookup.ok) throw new Error(rows.message || "Could not find this claim packet.");
       if (!rows[0]) return res.status(404).json({ error: "Claim packet not found." });
 
-      if (rows[0].receipt_path) {
+      // Older claims were saved without checking this path, so it is checked here.
+      if (isOwnReceiptPath(rows[0].receipt_path, user.id)) {
         const deletedReceipt = await fetch(`${baseUrl()}/storage/v1/object/claimback-receipts/${receiptObjectPath(rows[0].receipt_path)}`, {
           method: "DELETE",
           headers
