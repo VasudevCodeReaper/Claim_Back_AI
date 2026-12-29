@@ -1,3 +1,5 @@
+import { signedInUser, supabaseUrl } from "./_lib/session.js";
+
 function policyGoal({ merchant, issue, orderId, transactionDate }) {
   return `Read this public refund, cancellation, returns, or consumer-redress policy page for ${merchant || "the merchant"}. Do not log in, fill forms, contact support, or submit anything. Determine only whether the page has a policy that may apply to this consumer issue: ${issue || "not specified"}. The order reference is ${orderId || "not visible"}; transaction date is ${transactionDate || "not visible"}. Return ONLY one valid JSON object in this exact shape: {"policy_found":true,"eligible_to_continue":true,"eligibility_summary":"short factual summary","relevant_policy_text":"short supporting text","required_evidence":["item"],"deadline_or_limit":"text or Not stated","safe_next_step":"one safe next step"}. Set eligible_to_continue false if the page excludes the issue, the deadline is clearly missed, or eligibility cannot be determined from the public policy. Quote only the policy text required to support the conclusion.`;
 }
@@ -20,22 +22,8 @@ function tinyFishUrls() {
   return { queueUrl, runsBase };
 }
 
-const tokenFrom = req => (req.headers.cookie || "").match(/(?:^|; )claimback_session=([^;]+)/)?.[1];
-const supabaseUrl = () => process.env.SUPABASE_URL?.replace(/\/$/, "");
 const compactText = (value, max = 600) => typeof value === "string" ? value.trim().slice(0, max) : null;
 const compactEvidence = value => Array.isArray(value) ? value.filter(item => typeof item === "string").slice(0, 12).map(item => item.slice(0, 500)) : [];
-
-async function signedInUser(req) {
-  const token = tokenFrom(req);
-  if (!token || !supabaseUrl() || !process.env.SUPABASE_ANON_KEY) {
-    throw new Error("Sign in and configure Supabase before saving claim packets.");
-  }
-  const response = await fetch(`${supabaseUrl()}/auth/v1/user`, {
-    headers: { apikey: process.env.SUPABASE_ANON_KEY, Authorization: `Bearer ${token}` }
-  });
-  if (!response.ok) throw new Error("Your session has expired. Please sign in again.");
-  return { token, user: await response.json() };
-}
 
 function presentClaim(row) {
   return {
@@ -81,8 +69,7 @@ async function auditClaimEvent({ claimUuid, userId, token, eventType, eventLabel
   }
 }
 
-async function persistClaim(req, input, claimId) {
-  const { token, user } = await signedInUser(req);
+async function persistClaim({ token, user }, input, claimId) {
   const amount = Number(input.amount);
   const record = {
     user_id: user.id,
@@ -227,6 +214,11 @@ async function getTinyFishRun(runId) {
 export default async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).json({ error: "POST only" });
   const { action, approved, ...claim } = req.body || {};
+  // Policy checks use up TinyFish quota and claims are private, so every action
+  // needs an account.
+  let session;
+  try { session = await signedInUser(req); }
+  catch (error) { return res.status(error.status || 502).json({ error: error.message }); }
 
   if (action === "policy_check") {
     try {
@@ -253,7 +245,7 @@ export default async function handler(req, res) {
     }
     try {
       const claimId = `CB-${Date.now().toString(36).toUpperCase()}`;
-      const savedClaim = await persistClaim(req, claim.claim || {}, claimId);
+      const savedClaim = await persistClaim(session, claim.claim || {}, claimId);
       return res.status(200).json({
         status: "created",
         claimId,

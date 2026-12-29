@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { signedInUser } from "./_lib/session.js";
 
 const QA_RECEIPT_SHA256 = "720fc33cd77997d4ef4a019dfc2dfe6a7898dbc9a414fac8567fe7562a360332";
 
@@ -73,6 +74,9 @@ function qaAssessment(claim, extractionOnly) {
 
 export default async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).json({ error: "POST only" });
+  // Reading a receipt uses up Gemini quota, so it needs an account.
+  try { await signedInUser(req); }
+  catch (error) { return res.status(error.status || 502).json({ error: error.message }); }
 
   const claim = req.body || {};
   const extractionOnly = claim.intent === "extract_receipt";
