@@ -1,3 +1,5 @@
+import { readProof, signProof } from "./_lib/proof.js";
+import { isOwnReceiptFile } from "./_lib/receipt-path.js";
 import { signedInUser, supabaseUrl } from "./_lib/session.js";
 
 function policyGoal({ merchant, issue, orderId, transactionDate }) {
@@ -69,29 +71,30 @@ async function auditClaimEvent({ claimUuid, userId, token, eventType, eventLabel
   }
 }
 
-async function persistClaim({ token, user }, input, claimId) {
+async function persistClaim({ token, user }, input, receipt, policy, claimId) {
   const amount = Number(input.amount);
   const record = {
     user_id: user.id,
     claim_id: claimId,
     status: "Claim packet ready",
-    merchant: compactText(input.merchant, 160),
-    order_id: compactText(input.orderId, 160),
-    issue: compactText(input.issue, 160),
+    // What the server checked is saved as it was checked, including the time.
+    // It comes from the signed proofs, never from the browser.
+    merchant: policy.merchant,
+    order_id: policy.orderId,
+    issue: policy.issue,
+    transaction_date: /^\d{4}-\d{2}-\d{2}$/.test(policy.transactionDate || "") ? policy.transactionDate : null,
+    policy_url: compactText(policy.url, 2000),
+    policy_check: { ...policy.policyCheck, checkedAt: policy.checkedAt, sourceUrl: policy.url, readOnly: true },
+    policy_checked_at: policy.checkedAt,
+    receipt_check: "verified",
+    evidence: compactEvidence(receipt.evidence),
+    // The rest is the user's own statement.
     problem_details: compactText(input.problemDetails, 3000),
     amount: Number.isFinite(amount) && amount >= 0 ? amount : null,
     currency: compactText(input.currency, 12) || "INR",
-    transaction_date: /^\d{4}-\d{2}-\d{2}$/.test(input.transactionDate || "") ? input.transactionDate : null,
-    policy_url: compactText(input.portalUrl, 2000),
     receipt_name: compactText(input.receiptName, 255),
     receipt_path: compactText(input.receiptPath, 600),
-    receipt_content_type: compactText(input.receiptContentType, 100),
-    receipt_check: compactText(input.receiptCheck, 40),
-    policy_check: input.policyCheck && typeof input.policyCheck === "object" ? input.policyCheck : null,
-    // The policy time is written by the server when the reviewed packet is
-    // saved, rather than trusting a timestamp supplied by the browser.
-    policy_checked_at: input.policyCheck && typeof input.policyCheck === "object" ? new Date().toISOString() : null,
-    evidence: compactEvidence(input.evidence)
+    receipt_content_type: compactText(input.receiptContentType, 100)
   };
   const response = await fetch(`${supabaseUrl()}/rest/v1/claims`, {
     method: "POST",
@@ -188,14 +191,15 @@ function policyRequest({ portalUrl, ...claim }) {
 
 async function queueTinyFish(claim) {
   const { queueUrl } = tinyFishUrls();
+  const request = policyRequest(claim);
   const response = await fetch(queueUrl, {
     method: "POST",
     headers: { "X-API-Key": process.env.TINYFISH_API_KEY, "Content-Type": "application/json" },
-    body: JSON.stringify(policyRequest(claim))
+    body: JSON.stringify(request)
   });
   const data = await response.json();
   if (!response.ok || !data.run_id) throw new Error(data.error?.message || data.error || "TinyFish could not start the policy check.");
-  return data.run_id;
+  return { runId: data.run_id, url: request.url };
 }
 
 async function getTinyFishRun(runId) {
@@ -222,8 +226,10 @@ export default async function handler(req, res) {
 
   if (action === "policy_check") {
     try {
-      const runId = await queueTinyFish(claim);
-      return res.status(202).json({ status: "PENDING", runId, message: "TinyFish is reading the public policy. Nothing was submitted." });
+      const details = { merchant: compactText(claim.merchant, 160), orderId: compactText(claim.orderId, 160), issue: compactText(claim.issue, 160), transactionDate: compactText(claim.transactionDate, 40) };
+      const run = await queueTinyFish({ ...details, portalUrl: claim.portalUrl });
+      const runProof = signProof("policy-run", session.user.id, { ...run, ...details });
+      return res.status(202).json({ status: "PENDING", runProof, message: "TinyFish is reading the public policy. Nothing was submitted." });
     } catch (error) {
       return res.status(422).json({ error: error.message });
     }
@@ -231,8 +237,13 @@ export default async function handler(req, res) {
 
   if (action === "policy_status") {
     try {
-      const result = await getTinyFishRun(claim.runId);
-      return res.status(200).json(result);
+      const run = readProof("policy-run", session.user.id, claim.runProof);
+      if (!run) throw new Error("This policy check can't be found any more. Please start it again.");
+      const result = await getTinyFishRun(run.runId);
+      const policyProof = result.policyCheck?.eligible_to_continue === true
+        ? signProof("policy", session.user.id, { ...run, policyCheck: result.policyCheck, checkedAt: new Date().toISOString() })
+        : null;
+      return res.status(200).json({ ...result, policyProof });
     } catch (error) {
       return res.status(422).json({ error: error.message });
     }
@@ -240,12 +251,20 @@ export default async function handler(req, res) {
 
   if (action === "create_claim") {
     if (!approved) return res.status(400).json({ error: "Explicit approval is required to create a claim." });
-    if (claim.receiptCheck !== "verified" || !claim.eligibleToProceed || !claim.policyEligible) {
-      return res.status(400).json({ error: "Verified receipt evidence and a matching public policy check are required before creating a claim." });
+    // The browser can say anything. Only the proofs show that the server really
+    // did both checks, for this user, and that both came out well.
+    const receipt = readProof("receipt", session.user.id, claim.receiptProof);
+    const policy = readProof("policy", session.user.id, claim.policyProof);
+    if (!receipt || !policy) {
+      return res.status(400).json({ error: "Verified receipt evidence and a matching public policy check are required before creating a claim. They count for two hours, so please run both checks again." });
+    }
+    const input = claim.claim || {};
+    if (!isOwnReceiptFile(input.receiptPath, session.user.id, receipt.file)) {
+      return res.status(400).json({ error: "The stored receipt is not the one that was checked. Please verify this receipt first." });
     }
     try {
       const claimId = `CB-${Date.now().toString(36).toUpperCase()}`;
-      const savedClaim = await persistClaim(session, claim.claim || {}, claimId);
+      const savedClaim = await persistClaim(session, input, receipt, policy, claimId);
       return res.status(200).json({
         status: "created",
         claimId,

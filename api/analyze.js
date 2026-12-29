@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { signProof } from "./_lib/proof.js";
+import { fingerprint } from "./_lib/receipt-path.js";
 import { signedInUser } from "./_lib/session.js";
 
 const QA_RECEIPT_SHA256 = "720fc33cd77997d4ef4a019dfc2dfe6a7898dbc9a414fac8567fe7562a360332";
@@ -44,10 +45,8 @@ function receiptPart(receipt) {
   return { inlineData: { mimeType: match[1], data: match[2] } };
 }
 
-function isVerifiedQaFixture(claim, attachment) {
-  if (claim.qaTest !== true || claim.receipt?.name !== "claimback-qa-test-receipt.pdf" || !attachment) return false;
-  const digest = createHash("sha256").update(Buffer.from(attachment.inlineData.data, "base64")).digest("hex");
-  return digest === QA_RECEIPT_SHA256;
+function isVerifiedQaFixture(claim, file) {
+  return claim.qaTest === true && claim.receipt?.name === "claimback-qa-test-receipt.pdf" && file === QA_RECEIPT_SHA256;
 }
 
 function qaAssessment(claim, extractionOnly) {
@@ -75,7 +74,8 @@ function qaAssessment(claim, extractionOnly) {
 export default async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).json({ error: "POST only" });
   // Reading a receipt uses up Gemini quota, so it needs an account.
-  try { await signedInUser(req); }
+  let user;
+  try { ({ user } = await signedInUser(req)); }
   catch (error) { return res.status(error.status || 502).json({ error: error.message }); }
 
   const claim = req.body || {};
@@ -89,10 +89,13 @@ export default async function handler(req, res) {
   }
   const attachment = receiptPart(claim.receipt);
   if (!attachment) return res.status(400).json({ error: "The receipt file could not be read. Try uploading it again." });
+  const file = fingerprint(Buffer.from(attachment.inlineData.data, "base64"));
+  // Only a receipt that passed gets a proof. Without it no claim can be saved.
+  const withProof = analysis => ({ ...analysis, receiptProof: analysis.eligibleToProceed ? signProof("receipt", user.id, { file, evidence: analysis.evidence }) : null });
   // The QA path is deterministic and hash-locked to ClaimBack's sample PDF.
   // Renaming an arbitrary file cannot unlock it, and it never calls Gemini.
-  const isQaFixture = isVerifiedQaFixture(claim, attachment);
-  if (isQaFixture) return res.status(200).json(qaAssessment(claim, extractionOnly));
+  const isQaFixture = isVerifiedQaFixture(claim, file);
+  if (isQaFixture) return res.status(200).json(withProof(qaAssessment(claim, extractionOnly)));
   if (!process.env.GEMINI_API_KEY) {
     return res.status(200).json(safeAssessment(claim, "AI receipt checking is not configured yet. Add GEMINI_API_KEY in Vercel."));
   }
@@ -168,7 +171,7 @@ Set eligibleToProceed true only if receiptCheck is verified and the issue is pla
     try { analysis = JSON.parse(raw.replace(/^```json\s*|\s*```$/g, "")); }
     catch { const error = new Error("gemini_response_invalid"); error.diagnostic = "gemini_response_invalid"; throw error; }
     const receiptCheck = isQaFixture ? "verified" : (["verified", "needs_review", "rejected"].includes(analysis.receiptCheck) ? analysis.receiptCheck : "needs_review");
-    return res.status(200).json({
+    return res.status(200).json(withProof({
       mode: isQaFixture ? "qa_simulation" : "ai",
       ...analysis,
       receiptCheck,
@@ -181,7 +184,7 @@ Set eligibleToProceed true only if receiptCheck is verified and the issue is pla
       explanation: isQaFixture ? "Your synthetic QA receipt is verified for the ClaimBack test workflow. It cannot be used for a real claim." : analysis.explanation,
       extractionOnly,
       receipt: { name: claim.receipt.name, type: claim.receipt.type, size: claim.receipt.size }
-    });
+    }));
   } catch (error) {
     if (error?.name === "AbortError") error.diagnostic = "gemini_timeout";
     const diagnostic = publicDiagnostic(error);

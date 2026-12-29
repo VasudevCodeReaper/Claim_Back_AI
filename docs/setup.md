@@ -21,6 +21,7 @@ Import the repository into Vercel and add these variables:
 | `TINYFISH_API_KEY` | Your TinyFish key. |
 | `TINYFISH_AGENT_URL` | `https://agent.tinyfish.ai/v1/automation/run` |
 | `SUPABASE_URL`, `SUPABASE_ANON_KEY` | Both from your Supabase project. |
+| `CLAIM_PROOF_SECRET` | Optional. A long random text that signs the results of the checks. Without it the TinyFish key does this job. |
 | `ALLOWED_DEMO_ORIGIN` | The address of your app, such as `https://YOUR-APP.vercel.app` |
 | `AGENT_WORKER_URL` | The address of the worker from step 3. |
 | `AGENT_WORKER_SECRET` | A long random text. The worker gets the same one. |
@@ -52,6 +53,12 @@ Don't put `worker/` on Vercel. Functions there stop after a short time, and the 
 2. Go to **Return-friction chatbot test**, tick the approval and press **Start controlled demo**.
 3. Watch the chat until the bot gives you an escalation reference. Then look at the saved result and the list of steps.
 
+## How a claim is checked
+
+1. Everything that costs quota or touches somebody's data first asks Supabase who is signed in.
+2. When a receipt or a policy passes its check, the server signs a short note about it. The browser carries the notes along, but it can't write or change one.
+3. A claim is saved only with both notes. They have to be for the same user and not older than two hours, and the stored file has to be the one that was checked.
+
 ## How the practice chat works
 
 1. Vercel checks who you are and that the claim is yours. It sends the worker the facts of the claim and a run number, never the receipt.
@@ -61,3 +68,7 @@ Don't put `worker/` on Vercel. Functions there stop after a short time, and the 
 5. The result is saved with your claim: the chat, a summary and the tricks that the bot used.
 
 The worker opens only `returnmaze-demo.html` at your own address. It can't log in, accept an offer or send a return.
+
+## Tests
+
+`npm test` checks the functions in `api/`. It needs Node 20 or newer, but no keys and no network.

@@ -1,4 +1,4 @@
-import { isOwnReceiptPath } from "./_lib/receipt-path.js";
+import { isOwnReceiptPath, newReceiptPath } from "./_lib/receipt-path.js";
 
 const BUCKET = "claimback-receipts";
 const MAX_RECEIPT_SIZE = 2_800_000;
@@ -18,11 +18,6 @@ async function signedInUser(req) {
 
 function objectPath(path) {
   return String(path || "").split("/").map(encodeURIComponent).join("/");
-}
-
-function safeFileName(name) {
-  const cleaned = String(name || "receipt").replace(/[^a-zA-Z0-9._-]/g, "-").replace(/-+/g, "-").slice(-120);
-  return cleaned || "receipt";
 }
 
 function bytesFrom(receipt) {
@@ -48,7 +43,7 @@ export default async function handler(req, res) {
     if (req.method === "POST") {
       const receipt = req.body?.receipt;
       const bytes = bytesFrom(receipt);
-      const path = `${user.id}/${Date.now().toString(36)}-${crypto.randomUUID()}-${safeFileName(receipt.name)}`;
+      const path = newReceiptPath(user.id, bytes, receipt.name);
       const response = await fetch(`${baseUrl()}/storage/v1/object/${BUCKET}/${objectPath(path)}`, {
         method: "POST",
         headers: {
